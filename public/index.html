@@ -688,7 +688,7 @@ td input,td select{min-width:110px}
                 <input type="checkbox" id="imovelFinanciarCustos" style="margin-top:2px;accent-color:var(--gold);">
                 <div style="line-height:1.35;">
                   <b>Incluir impostos e taxas no financiamento bancário</b> — 
-                  <span class="small-muted" style="color:var(--ink-dim);">Soma o ITBI e custas cartorárias ao saldo financiado (dispensa desembolso à vista imediato).</span>
+                  <span class="small-muted" style="color:var(--ink-dim);">Soma o ITBI e custas cartorárias ao saldo financiado em vez de descontá-los dos recursos selecionados na composição de entrada.</span>
                 </div>
               </label>
             </div>
@@ -699,6 +699,7 @@ td input,td select{min-width:110px}
           <div class="panel">
             <h3>Composição da Entrada <span class="tag" style="font-size:.65rem;">automática — vem de Bens &amp;
                 Ativos</span></h3>
+            <div id="imovelComposicaoResumo" style="margin-bottom:14px;"></div>
             <div class="small-muted" style="margin-bottom:6px;font-weight:600;">Usar estes bens (de "Bens &amp;
               Dívidas")?</div>
             <div id="imovelBensWrap"></div>
@@ -716,7 +717,7 @@ td input,td select{min-width:110px}
             <!-- Cards de Indicadores Principais -->
             <div class="cards" style="grid-template-columns:repeat(3, 1fr);gap:10px;margin-bottom:14px;" id="imovelCardsGrid">
               <div class="card income">
-                <div class="label" style="font-size:.76rem;">Recursos p/ Entrada</div>
+                <div class="label" id="imovelEntradaCardLabel" style="font-size:.76rem;">Entrada Líquida</div>
                 <div class="value" id="imovelEntradaTotal" style="font-size:1.1rem;">R$ 0,00</div>
                 <div class="small-muted" id="imovelPercCoberto" style="font-size:.72rem;"></div>
               </div>
@@ -3346,18 +3347,6 @@ function loadState() {
 
       document.getElementById('imovelTotalCustos').textContent = fmtBRL(totalCustos);
       document.getElementById('imovelTotalCustosBadge').textContent = fmtBRL(totalCustos);
-      document.getElementById('imovelPercCustos').textContent = `${formatPercentBR(percCustos, 1)} do imóvel`;
-
-      const destinoTag = document.getElementById('imovelDestinoCustosBadge');
-      if (financiarCustos) {
-        destinoTag.style.background = 'var(--sand-soft)';
-        destinoTag.style.color = 'var(--gold-dim)';
-        destinoTag.textContent = '🏦 Financiados no contrato';
-      } else {
-        destinoTag.style.background = 'var(--surface2)';
-        destinoTag.style.color = 'var(--ink-dim)';
-        destinoTag.textContent = '💵 Pagos à vista na contratação';
-      }
 
       // --- Cálculo da Entrada, Financiamento e Balanço ---
       const totalBens = cfg.bensSelecionados.reduce((s, key) => {
@@ -3369,34 +3358,121 @@ function loadState() {
       const totalAtivos = cfg.ativosSelecionados.reduce((s, name) => s + saldoMaisRecenteDoAtivo(name), 0);
       const totalFontesManuais = cfg.fontesManuais.reduce((s, f) => s + (Number(f.valor) || 0), 0);
       const recursosDisponiveis = totalBens + totalAtivos + totalFontesManuais;
+      const entradaMinima20 = valorImovel * 0.20;
 
       let financiamento = 0;
+      let entradaLiquida = 0;
       let entradaEfetivaNoImovel = 0;
+      let sobraCaixa = 0;
+      let faltaParaCustos = 0;
       let percCoberto = 0;
 
       if (financiarCustos) {
         const baseTotal = valorImovel + totalCustos;
+        entradaLiquida = recursosDisponiveis;
+        entradaEfetivaNoImovel = valorImovel > 0 ? Math.min(recursosDisponiveis, valorImovel) : recursosDisponiveis;
         financiamento = Math.max(0, baseTotal - recursosDisponiveis);
-        entradaEfetivaNoImovel = Math.min(recursosDisponiveis, baseTotal);
-        percCoberto = valorImovel > 0 ? (recursosDisponiveis / valorImovel * 100) : 0;
-        document.getElementById('imovelSaldoFinanciarObs').textContent = totalCustos > 0 ? `Inclui ${fmtBRL(totalCustos)} de custos` : 'Sem acréscimos';
+        sobraCaixa = valorImovel > 0 ? Math.max(0, recursosDisponiveis - baseTotal) : 0;
+        percCoberto = valorImovel > 0 ? (entradaEfetivaNoImovel / valorImovel * 100) : 0;
+        document.getElementById('imovelSaldoFinanciarObs').textContent = valorImovel === 0
+          ? 'Defina o valor do imóvel'
+          : (financiamento === 0 ? 'Imóvel quitado à vista' : (totalCustos > 0 ? `Inclui ${fmtBRL(Math.min(financiamento, totalCustos))} de custos` : 'Sem acréscimos'));
       } else {
-        financiamento = Math.max(0, valorImovel - recursosDisponiveis);
-        entradaEfetivaNoImovel = Math.min(recursosDisponiveis, valorImovel);
-        percCoberto = valorImovel > 0 ? (recursosDisponiveis / valorImovel * 100) : 0;
-        document.getElementById('imovelSaldoFinanciarObs').textContent = 'Apenas valor do bem';
+        faltaParaCustos = Math.max(0, totalCustos - recursosDisponiveis);
+        entradaLiquida = Math.max(0, recursosDisponiveis - totalCustos);
+        entradaEfetivaNoImovel = valorImovel > 0 ? Math.min(entradaLiquida, valorImovel) : entradaLiquida;
+        financiamento = Math.max(0, valorImovel - entradaEfetivaNoImovel);
+        sobraCaixa = valorImovel > 0 ? Math.max(0, recursosDisponiveis - (valorImovel + totalCustos)) : 0;
+        percCoberto = valorImovel > 0 ? (entradaEfetivaNoImovel / valorImovel * 100) : 0;
+        const percFinanciado = valorImovel > 0 ? (financiamento / valorImovel * 100) : 0;
+        document.getElementById('imovelSaldoFinanciarObs').textContent = valorImovel === 0
+          ? 'Defina o valor do imóvel'
+          : (financiamento === 0 ? 'Imóvel quitado à vista' : `${formatNumberBR(percFinanciado, 1)}% do imóvel`);
       }
 
-      document.getElementById('imovelEntradaTotal').textContent = fmtBRL(recursosDisponiveis);
-      document.getElementById('imovelPercCoberto').textContent = `${formatPercentBR(percCoberto, 1)} do valor do imóvel`;
+      document.getElementById('imovelPercCustos').textContent = financiarCustos
+        ? `${formatNumberBR(percCustos, 1)}% do imóvel · financiado`
+        : `${formatNumberBR(percCustos, 1)}% do imóvel${totalCustos > 0 ? ' · já na composição' : ''}`;
+
+      const destinoTag = document.getElementById('imovelDestinoCustosBadge');
+      if (financiarCustos) {
+        destinoTag.style.background = 'var(--sand-soft)';
+        destinoTag.style.color = 'var(--gold-dim)';
+        destinoTag.textContent = '🏦 Financiados no contrato';
+      } else if (faltaParaCustos > 0) {
+        destinoTag.style.background = 'var(--rose-soft)';
+        destinoTag.style.color = 'var(--rose-dim)';
+        destinoTag.textContent = '⚠️ Acima dos recursos selecionados';
+      } else {
+        destinoTag.style.background = 'var(--sage-soft)';
+        destinoTag.style.color = 'var(--green-dim)';
+        destinoTag.textContent = '✓ Incluso na composição de entrada';
+      }
+
+      const entradaCardLabel = document.getElementById('imovelEntradaCardLabel');
+      if (entradaCardLabel) {
+        entradaCardLabel.textContent = (!financiarCustos && totalCustos > 0) ? 'Entrada Líquida' : 'Entrada no Imóvel';
+      }
+      document.getElementById('imovelEntradaTotal').textContent = fmtBRL(entradaEfetivaNoImovel);
+      let percCobertoTxt = '';
+      if (valorImovel === 0) {
+        percCobertoTxt = (!financiarCustos && totalCustos > 0) ? 'Após descontar impostos/cartório' : 'Defina o valor do imóvel';
+      } else if (!financiarCustos && faltaParaCustos > 0) {
+        percCobertoTxt = `0,0% · faltam ${fmtBRL(faltaParaCustos)} p/ custos`;
+      } else if (sobraCaixa > 0) {
+        percCobertoTxt = `100,0% do imóvel · sobra ${fmtBRL(sobraCaixa)}`;
+      } else if (!financiarCustos && totalCustos > 0) {
+        percCobertoTxt = `${formatNumberBR(percCoberto, 1)}% do imóvel · de ${fmtBRL(recursosDisponiveis)}`;
+      } else {
+        percCobertoTxt = `${formatNumberBR(percCoberto, 1)}% do valor do imóvel`;
+      }
+      document.getElementById('imovelPercCoberto').textContent = percCobertoTxt;
       document.getElementById('imovelSaldoFinanciar').textContent = fmtBRL(financiamento);
 
-      // --- Caixa Necessário Inicial (Desembolso Real) ---
+      // --- Resumo ao vivo na Composição da Entrada (painel esquerdo) ---
+      const compResumoEl = document.getElementById('imovelComposicaoResumo');
+      if (compResumoEl) {
+        const entradaStatusColor = valorImovel === 0
+          ? 'var(--ink)'
+          : (entradaEfetivaNoImovel >= entradaMinima20 && faltaParaCustos === 0 ? 'var(--green-dim)' : 'var(--rose-dim)');
+        const entradaSubInfo = valorImovel === 0
+          ? ''
+          : (faltaParaCustos > 0
+            ? `<span style="color:var(--rose-dim);font-weight:600;">Faltam ${fmtBRL(faltaParaCustos)} só p/ cobrir impostos e cartório</span>`
+            : (sobraCaixa > 0
+              ? `<span style="color:var(--green-dim);font-weight:600;">100% do imóvel coberto · sobra livre de ${fmtBRL(sobraCaixa)}</span>`
+              : `<span>${formatNumberBR(percCoberto, 1)}% do valor do imóvel</span>`));
+
+        compResumoEl.innerHTML = `
+          <div style="background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:12px 14px;font-size:.83rem;transition:all .2s ease;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+              <span style="color:var(--ink-dim);font-weight:600;">Total selecionado (Bens + Ativos + Manuais)</span>
+              <span class="mono" style="font-weight:700;color:var(--ink);">${fmtBRL(recursosDisponiveis)}</span>
+            </div>
+            ${financiarCustos
+              ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                   <span style="color:var(--muted);">Impostos &amp; Cartório <span class="tag" style="font-size:.66rem;background:var(--sand-soft);color:var(--gold-dim);margin-left:4px;">financiados</span></span>
+                   <span class="mono" style="color:var(--muted);">${fmtBRL(totalCustos)} <span style="font-size:.72rem;">(não abate)</span></span>
+                 </div>`
+              : `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                   <span style="color:var(--ink-dim);">(-) Impostos &amp; Cartório <span class="tag" style="font-size:.66rem;background:var(--sage-soft);color:var(--green-dim);margin-left:4px;">já incluso</span></span>
+                   <span class="mono" style="font-weight:600;color:var(--rose-dim);">-${fmtBRL(totalCustos)}</span>
+                 </div>`
+            }
+            <div style="border-top:1px dashed var(--border);padding-top:8px;display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
+              <span style="font-weight:700;color:var(--ink);">${financiarCustos ? '(=) Entrada no Imóvel' : '(=) Entrada Líquida no Imóvel'}</span>
+              <span class="mono" style="font-weight:700;font-size:1.02rem;color:${entradaStatusColor};">${fmtBRL(entradaEfetivaNoImovel)}</span>
+            </div>
+            ${entradaSubInfo ? `<div class="small-muted" style="text-align:right;margin-top:2px;font-size:.74rem;">${entradaSubInfo}</div>` : ''}
+          </div>
+        `;
+      }
+
+      // --- Balanço da Composição (Entrada + Impostos & Cartório) ---
       const caixaBox = document.getElementById('imovelCaixaNecessarioBox');
-      const entradaMinima20 = valorImovel * 0.20;
 
       if (valorImovel === 0) {
-        caixaBox.innerHTML = `<span class="small-muted">Defina o valor do imóvel para ver a análise de desembolso inicial.</span>`;
+        caixaBox.innerHTML = `<span class="small-muted">Defina o valor do imóvel para ver a análise de entrada e custos.</span>`;
       } else if (financiarCustos) {
         const diferenca20 = recursosDisponiveis - entradaMinima20;
         caixaBox.innerHTML = `
@@ -3405,7 +3481,7 @@ function loadState() {
               <div style="font-weight:700;font-size:.9rem;color:var(--ink);">Desembolso Inicial de Caixa (Custos Financiados)</div>
               <div class="small-muted">Custos de ITBI e Cartório (${fmtBRL(totalCustos)}) somados ao saldo devedor do financiamento.</div>
             </div>
-            <span class="tag" style="background:var(--sage-soft);color:var(--green-dim);font-weight:600;">Custos Diluídos no Banco</span>
+            <span class="tag" style="background:var(--sand-soft);color:var(--gold-dim);font-weight:600;">Custos Diluídos no Banco</span>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0;font-size:.85rem;">
             <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:9px 12px;">
@@ -3418,60 +3494,70 @@ function loadState() {
             </div>
           </div>
           <div style="margin-top:8px;font-size:.83rem;line-height:1.45;padding:8px 10px;background:var(--surface);border-radius:8px;border:1px solid var(--border);">
-            ${recursosDisponiveis >= entradaMinima20
-              ? `<span style="color:var(--green-dim);font-weight:700;">✓ Aprovado para entrada:</span> Seus recursos cobrem com folga os 20% mínimos de entrada (excedente de ${fmtBRL(diferenca20)}).`
-              : `<span style="color:var(--rose-dim);font-weight:700;">⚠️ Atenção:</span> Faltam <b>${fmtBRL(Math.abs(diferenca20))}</b> para atingir a entrada mínima usual de 20% do imóvel.`
+            ${financiamento === 0
+              ? `<span style="color:var(--green-dim);font-weight:700;">✓ Compra à vista coberta:</span> Seus recursos cobrem 100% do imóvel e dos custos${sobraCaixa > 0 ? ` (sobra livre de <b>${fmtBRL(sobraCaixa)}</b>)` : ''}.`
+              : (recursosDisponiveis >= entradaMinima20
+                ? `<span style="color:var(--green-dim);font-weight:700;">✓ Aprovado para entrada:</span> Seus recursos cobrem os 20% mínimos de entrada (excedente de ${fmtBRL(diferenca20)}).`
+                : `<span style="color:var(--rose-dim);font-weight:700;">⚠️ Atenção:</span> Faltam <b>${fmtBRL(Math.abs(diferenca20))}</b> para atingir a entrada mínima usual de 20% do imóvel.`)
             }
           </div>
         `;
       } else {
-        const desembolsoTotalInicial = entradaEfetivaNoImovel + totalCustos;
         const caixaMinimoComCustos = entradaMinima20 + totalCustos;
-        const saldoAposEntradaECustos = recursosDisponiveis - desembolsoTotalInicial;
         const diferencaParaEntradaMinima = recursosDisponiveis - caixaMinimoComCustos;
+        const statusOk = faltaParaCustos === 0 && entradaEfetivaNoImovel >= entradaMinima20;
+
+        let msgStatus = '';
+        if (financiamento === 0) {
+          msgStatus = `<span style="color:var(--green-dim);font-weight:700;">✓ Compra à vista coberta:</span> Seus recursos selecionados quitam 100% do imóvel e já pagam os <b>${fmtBRL(totalCustos)}</b> de ITBI e cartório${sobraCaixa > 0 ? ` (sobra livre de <b>${fmtBRL(sobraCaixa)}</b>)` : ''}.`;
+        } else if (faltaParaCustos > 0) {
+          msgStatus = `<span style="color:var(--rose-dim);font-weight:700;">⚠️ Recursos abaixo dos custos de transferência:</span> O valor selecionado ainda não cobre os <b>${fmtBRL(totalCustos)}</b> de ITBI e cartório (faltam <b>${fmtBRL(faltaParaCustos)}</b> só para taxas e <b>${fmtBRL(Math.abs(diferencaParaEntradaMinima))}</b> no total para atingir 20% de entrada + custos).`;
+        } else if (diferencaParaEntradaMinima >= 0) {
+          msgStatus = `<span style="color:var(--green-dim);font-weight:700;">✓ Tudo incluso e aprovado p/ entrada:</span> Dos <b>${fmtBRL(recursosDisponiveis)}</b> selecionados, <b>${fmtBRL(totalCustos)}</b> já ficam reservados para ITBI/cartório e <b>${fmtBRL(entradaEfetivaNoImovel)}</b> (${formatNumberBR(percCoberto, 1)}%) vão para entrada — superando o mínimo de 20% com folga de <b>${fmtBRL(diferencaParaEntradaMinima)}</b>, sem precisar reservar nada à parte.`;
+        } else {
+          msgStatus = `<span style="color:var(--rose-dim);font-weight:700;">⚠️ Entrada líquida abaixo de 20%:</span> Após descontar <b>${fmtBRL(totalCustos)}</b> de ITBI e cartório, sobram <b>${fmtBRL(entradaEfetivaNoImovel)}</b> (${formatNumberBR(percCoberto, 1)}%) de entrada líquida. Selecione mais <b>${fmtBRL(Math.abs(diferencaParaEntradaMinima))}</b> para atingir 20% já com os custos pagos.`;
+        }
 
         caixaBox.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
             <div>
-              <div style="font-weight:700;font-size:.9rem;color:var(--ink);">Caixa Total Necessário à Vista</div>
-              <div class="small-muted">Entrada no imóvel + Pagamento obrigatório de ITBI e Cartório.</div>
+              <div style="font-weight:700;font-size:.9rem;color:var(--ink);">Balanço da Composição (Entrada + Custos Já Inclusos)</div>
+              <div class="small-muted">ITBI e Cartório já descontados automaticamente do total que você selecionou.</div>
             </div>
-            <span class="tag" style="background:var(--sand-soft);color:var(--gold-dim);font-weight:600;">Desembolso Real</span>
+            <span class="tag" style="background:${statusOk ? 'var(--sage-soft)' : 'var(--rose-soft)'};color:${statusOk ? 'var(--green-dim)' : 'var(--rose-dim)'};font-weight:600;">${statusOk ? '✓ Impostos Já Reservados' : '⚠️ Composição Abaixo do Mínimo'}</span>
           </div>
 
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0;font-size:.84rem;">
             <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:9px 11px;">
-              <div class="small-muted">Entrada pretendida no imóvel:</div>
-              <div class="mono" style="font-weight:600;">${fmtBRL(entradaEfetivaNoImovel)}</div>
-              <div class="small-muted" style="margin-top:5px;">+ ITBI e Registro (à vista):</div>
-              <div class="mono" style="font-weight:600;color:var(--rose-dim);">${fmtBRL(totalCustos)}</div>
+              <div class="small-muted">Total selecionado na composição:</div>
+              <div class="mono" style="font-weight:600;">${fmtBRL(recursosDisponiveis)}</div>
+              <div class="small-muted" style="margin-top:5px;">(-) ITBI e Cartório (reservado):</div>
+              <div class="mono" style="font-weight:600;color:var(--rose-dim);">-${fmtBRL(totalCustos)}</div>
               <div style="border-top:1px dashed var(--border);margin-top:6px;padding-top:6px;display:flex;justify-content:space-between;align-items:center;">
-                <span class="small-muted" style="font-weight:700;">Total Exigido:</span>
-                <span class="mono" style="font-weight:700;color:var(--ink);">${fmtBRL(desembolsoTotalInicial)}</span>
+                <span class="small-muted" style="font-weight:700;">Entrada Líquida:</span>
+                <span class="mono" style="font-weight:700;color:${entradaEfetivaNoImovel >= entradaMinima20 && faltaParaCustos === 0 ? 'var(--green-dim)' : 'var(--ink)'};">${fmtBRL(entradaEfetivaNoImovel)}</span>
               </div>
+              ${sobraCaixa > 0 ? `<div style="margin-top:4px;display:flex;justify-content:space-between;align-items:center;font-size:.76rem;"><span class="small-muted">Sobra livre em caixa:</span><span class="mono" style="font-weight:700;color:var(--green-dim);">+${fmtBRL(sobraCaixa)}</span></div>` : ''}
             </div>
 
             <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:9px 11px;">
-              <div class="small-muted">Seus recursos disponíveis:</div>
-              <div class="mono" style="font-weight:700;color:var(--ink);font-size:1.05rem;">${fmtBRL(recursosDisponiveis)}</div>
-              <div class="small-muted" style="margin-top:5px;">Mínimo banco (20% + custos):</div>
-              <div class="mono" style="font-weight:600;color:var(--gold-dim);">${fmtBRL(caixaMinimoComCustos)}</div>
+              <div class="small-muted">Entrada mínima banco (20%):</div>
+              <div class="mono" style="font-weight:600;">${fmtBRL(entradaMinima20)}</div>
+              <div class="small-muted" style="margin-top:5px;">(+) ITBI e Cartório:</div>
+              <div class="mono" style="font-weight:600;color:var(--gold-dim);">${fmtBRL(totalCustos)}</div>
               <div style="border-top:1px dashed var(--border);margin-top:6px;padding-top:6px;display:flex;justify-content:space-between;align-items:center;">
-                <span class="small-muted" style="font-weight:700;">Balanço Final:</span>
-                <span class="mono" style="font-weight:700;color:${saldoAposEntradaECustos >= 0 ? 'var(--green-dim)' : 'var(--rose-dim)'};">${saldoAposEntradaECustos >= 0 ? '+' + fmtBRL(saldoAposEntradaECustos) : '-' + fmtBRL(Math.abs(saldoAposEntradaECustos))}</span>
+                <span class="small-muted" style="font-weight:700;">Mínimo Total:</span>
+                <span class="mono" style="font-weight:700;color:var(--ink);">${fmtBRL(caixaMinimoComCustos)}</span>
+              </div>
+              <div style="margin-top:4px;display:flex;justify-content:space-between;align-items:center;font-size:.76rem;">
+                <span class="small-muted">Saldo vs. mínimo:</span>
+                <span class="mono" style="font-weight:700;color:${diferencaParaEntradaMinima >= 0 ? 'var(--green-dim)' : 'var(--rose-dim)'};">${diferencaParaEntradaMinima >= 0 ? '+' + fmtBRL(diferencaParaEntradaMinima) : '-' + fmtBRL(Math.abs(diferencaParaEntradaMinima))}</span>
               </div>
             </div>
           </div>
 
           <div style="font-size:.83rem;line-height:1.45;padding:8px 10px;background:var(--surface);border-radius:8px;border:1px solid var(--border);">
-            ${recursosDisponiveis >= desembolsoTotalInicial
-              ? `<span style="color:var(--green-dim);font-weight:700;">✓ Recursos suficientes:</span> Seus recursos selecionados cobrem a entrada e os <b>${fmtBRL(totalCustos)}</b> de ITBI e cartório (reserva restante: ${fmtBRL(saldoAposEntradaECustos)}).`
-              : `<span style="color:var(--rose-dim);font-weight:700;">⚠️ Atenção aos custos à vista:</span> Para usar toda a entrada pretendida e quitar ITBI/cartório, você precisará de mais <b>${fmtBRL(Math.abs(saldoAposEntradaECustos))}</b> em caixa.`
-            }
-            ${diferencaParaEntradaMinima < 0
-              ? `<div style="margin-top:4px;color:var(--muted);font-size:.78rem;">Para o patamar mínimo bancário (20% de entrada + custos), o caixa total mínimo é <b>${fmtBRL(caixaMinimoComCustos)}</b> (faltam ${fmtBRL(Math.abs(diferencaParaEntradaMinima))}).</div>`
-              : ''
-            }
+            ${msgStatus}
           </div>
         `;
       }
@@ -3497,8 +3583,10 @@ function loadState() {
       const comparativoEl = document.getElementById('imovelComparativo');
       const aluguel = Number(cfg.aluguelAtual) || 0;
       let comparativoTxt = '';
-      if (financiamento === 0) {
-        comparativoTxt = `<span class="pos">Imóvel quitado com a entrada disponível — sem parcela.</span>`;
+      if (valorImovel === 0) {
+        comparativoTxt = 'Defina o valor do imóvel para simular a parcela.';
+      } else if (financiamento === 0) {
+        comparativoTxt = `<span class="pos">Imóvel e custos quitados com os recursos selecionados — sem parcela.</span>`;
       } else if (aluguel > 0) {
         const diff = parcela1 - aluguel;
         comparativoTxt = diff >= 0
@@ -5854,14 +5942,26 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
 
     function buildContextoImovel() {
       const cfg = state.metaImovel || {};
-      const valorImovel = Number(document.getElementById('imovelValor')?.value) || Number(cfg.valor) || 0;
-      const taxaAnual = Number(document.getElementById('imovelTaxa')?.value) || Number(cfg.taxaAnual) || 0;
-      const prazoMeses = Number(document.getElementById('imovelPrazo')?.value) || Number(cfg.prazoMeses) || 360;
-      const aluguelAtual = Number(document.getElementById('imovelAluguel')?.value) || Number(cfg.aluguelAtual) || 0;
-      const rendaComprovada = Number(document.getElementById('imovelRendaComprovada')?.value) || Number(cfg.rendaComprovada) || 0;
-      const itbiAliquota = Number(document.getElementById('imovelItbiAliquota')?.value) || Number(cfg.itbiAliquota) || 3.0;
-      const registroAliquota = Number(document.getElementById('imovelRegistroAliquota')?.value) || Number(cfg.registroAliquota) || 1.5;
-      const outrosCustos = Number(document.getElementById('imovelOutrosCustos')?.value) || Number(cfg.outrosCustos) || 0;
+      const readNum = (id, cfgVal, fallback) => {
+        const el = document.getElementById(id);
+        if (el && el.value !== '') {
+          const parsed = Number(el.value);
+          if (Number.isFinite(parsed)) return parsed;
+        }
+        if (cfgVal !== undefined && cfgVal !== null && cfgVal !== '') {
+          const parsedCfg = Number(cfgVal);
+          if (Number.isFinite(parsedCfg)) return parsedCfg;
+        }
+        return fallback;
+      };
+      const valorImovel = Math.max(0, readNum('imovelValor', cfg.valor, 0));
+      const taxaAnual = Math.max(0, readNum('imovelTaxa', cfg.taxaAnual, 0));
+      const prazoMeses = Math.max(1, parseInt(readNum('imovelPrazo', cfg.prazoMeses, 360), 10) || 360);
+      const aluguelAtual = Math.max(0, readNum('imovelAluguel', cfg.aluguelAtual, 0));
+      const rendaComprovada = Math.max(0, readNum('imovelRendaComprovada', cfg.rendaComprovada, 0));
+      const itbiAliquota = Math.max(0, readNum('imovelItbiAliquota', cfg.itbiAliquota, 3.0));
+      const registroAliquota = Math.max(0, readNum('imovelRegistroAliquota', cfg.registroAliquota, 1.5));
+      const outrosCustos = Math.max(0, readNum('imovelOutrosCustos', cfg.outrosCustos, 0));
       const isPrimeiroImovel = document.getElementById('imovelPrimeiroImovel') ? document.getElementById('imovelPrimeiroImovel').checked : Boolean(cfg.isPrimeiroImovel);
       const financiarCustos = document.getElementById('imovelFinanciarCustos') ? document.getElementById('imovelFinanciarCustos').checked : Boolean(cfg.financiarCustos);
 
@@ -5896,10 +5996,22 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
       const recursosDisponiveis = totalBens + totalAtivos + totalFontesManuais;
 
       let financiamento = 0;
+      let entradaLiquida = 0;
+      let entradaEfetivaNoImovel = 0;
+      let sobraCaixa = 0;
+      let faltaParaCustos = 0;
       if (financiarCustos) {
-        financiamento = Math.max(0, (valorImovel + totalCustos) - recursosDisponiveis);
+        const baseTotal = valorImovel + totalCustos;
+        entradaLiquida = recursosDisponiveis;
+        entradaEfetivaNoImovel = valorImovel > 0 ? Math.min(recursosDisponiveis, valorImovel) : recursosDisponiveis;
+        financiamento = Math.max(0, baseTotal - recursosDisponiveis);
+        sobraCaixa = valorImovel > 0 ? Math.max(0, recursosDisponiveis - baseTotal) : 0;
       } else {
-        financiamento = Math.max(0, valorImovel - recursosDisponiveis);
+        faltaParaCustos = Math.max(0, totalCustos - recursosDisponiveis);
+        entradaLiquida = Math.max(0, recursosDisponiveis - totalCustos);
+        entradaEfetivaNoImovel = valorImovel > 0 ? Math.min(entradaLiquida, valorImovel) : entradaLiquida;
+        financiamento = Math.max(0, valorImovel - entradaEfetivaNoImovel);
+        sobraCaixa = valorImovel > 0 ? Math.max(0, recursosDisponiveis - (valorImovel + totalCustos)) : 0;
       }
 
       const taxaMensal = taxaAnual / 12 / 100;
@@ -5925,11 +6037,18 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
       ctx += `  * ITBI (${itbiAliquota}%): ${fmtBRL(itbiValor)}\n`;
       ctx += `  * Registro e Escritura (${registroAliquota}%): ${fmtBRL(registroValor)} (1º Imóvel com 50% desc: ${isPrimeiroImovel ? 'SIM' : 'NÃO'})\n`;
       ctx += `  * Outras Taxas: ${fmtBRL(outrosCustos)}\n`;
-      ctx += `  * Custos de cartório embutidos no financiamento bancário: ${financiarCustos ? 'SIM' : 'NÃO (pagos à vista)'}\n\n`;
+      ctx += `  * Forma de pagamento dos custos: ${financiarCustos ? 'Embutidos no financiamento bancário' : 'Já descontados/inclusos na composição de entrada selecionada (pagos à vista)'}\n\n`;
 
-      ctx += `=== RECURSOS DISPONÍVEIS P/ ENTRADA ===\n`;
-      ctx += `- Total para Entrada: ${fmtBRL(recursosDisponiveis)} (${valorImovel > 0 ? ((recursosDisponiveis / valorImovel) * 100).toFixed(1) : 0}% do imóvel)\n`;
-      ctx += `- Entrada Mínima Típica de Bancos (20%): ${fmtBRL(valorImovel * 0.20)}\n`;
+      ctx += `=== COMPOSIÇÃO DA ENTRADA (RECURSOS SELECIONADOS) ===\n`;
+      ctx += `- Total Selecionado (Bruto): ${fmtBRL(recursosDisponiveis)}\n`;
+      if (!financiarCustos) {
+        ctx += `- (-) Reserva p/ Impostos & Cartório (inclusa na composição): ${fmtBRL(totalCustos)}${faltaParaCustos > 0 ? ` (faltam ${fmtBRL(faltaParaCustos)} só p/ cobrir os custos)` : ''}\n`;
+      }
+      ctx += `- (=) Entrada Líquida Efetiva no Imóvel: ${fmtBRL(entradaEfetivaNoImovel)} (${valorImovel > 0 ? ((entradaEfetivaNoImovel / valorImovel) * 100).toFixed(1) : 0}% do imóvel)\n`;
+      if (sobraCaixa > 0) {
+        ctx += `- Sobra Livre em Caixa após imóvel + custos: ${fmtBRL(sobraCaixa)}\n`;
+      }
+      ctx += `- Entrada Mínima Típica de Bancos (20%): ${fmtBRL(valorImovel * 0.20)}${!financiarCustos ? ` (composição mínima total com custos: ${fmtBRL(valorImovel * 0.20 + totalCustos)})` : ''}\n`;
       ctx += `- Bens Físicos Selecionados: ${bensDetalhados.length > 0 ? bensDetalhados.join(', ') : 'Nenhum'}\n`;
       ctx += `- Ativos Financeiros Selecionados: ${ativosDetalhados.length > 0 ? ativosDetalhados.join(', ') : 'Nenhum'}\n`;
       ctx += `- Fontes Manuais Extras: ${fontesManuaisDetalhadas.length > 0 ? fontesManuaisDetalhadas.join(', ') : 'Nenhuma'}\n\n`;
