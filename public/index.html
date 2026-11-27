@@ -1228,6 +1228,10 @@ td input,td select{min-width:110px}
         aiChats: {
           insights: [],
           imovel: []
+        },
+        aiChatsUpdatedAt: {
+          insights: 0,
+          imovel: 0
         }
       };
     }
@@ -1235,6 +1239,36 @@ td input,td select{min-width:110px}
     const AI_CHAT_MAX_MESSAGES = 40;
     const AI_CHAT_MAX_MSG_CHARS = 6000;
     const AI_CHAT_CONTEXT_WINDOW = 10;
+
+    function getAiChatLastTs(stateObj, chatKey) {
+      const explicit = Number(stateObj?.aiChatsUpdatedAt?.[chatKey]) || 0;
+      const list = Array.isArray(stateObj?.aiChats?.[chatKey]) ? stateObj.aiChats[chatKey] : [];
+      let maxMsgTs = 0;
+      for (const item of list) {
+        const t = Number(item?.ts) || 0;
+        if (t > maxMsgTs) maxMsgTs = t;
+      }
+      return Math.max(explicit, maxMsgTs);
+    }
+
+    function mergeAiChatsFromBoth(primaryState, secondaryState) {
+      const resultChats = { insights: [], imovel: [] };
+      const resultUpdatedAt = { insights: 0, imovel: 0 };
+      ['insights', 'imovel'].forEach(key => {
+        const pTs = getAiChatLastTs(primaryState, key);
+        const sTs = getAiChatLastTs(secondaryState, key);
+        const pList = sanitizeChatHistory(primaryState?.aiChats?.[key]);
+        const sList = sanitizeChatHistory(secondaryState?.aiChats?.[key]);
+        if (sTs > pTs || (sTs === pTs && sList.length > pList.length)) {
+          resultChats[key] = sList;
+          resultUpdatedAt[key] = sTs;
+        } else {
+          resultChats[key] = pList;
+          resultUpdatedAt[key] = pTs;
+        }
+      });
+      return { aiChats: resultChats, aiChatsUpdatedAt: resultUpdatedAt };
+    }
 
     function sanitizeChatHistory(list) {
       if (!Array.isArray(list)) return [];
@@ -1330,6 +1364,10 @@ td input,td select{min-width:110px}
       merged.aiChats = {
         insights: sanitizeChatHistory(merged.aiChats?.insights),
         imovel: sanitizeChatHistory(merged.aiChats?.imovel)
+      };
+      merged.aiChatsUpdatedAt = {
+        insights: getAiChatLastTs(merged, 'insights'),
+        imovel: getAiChatLastTs(merged, 'imovel')
       };
       // Migração única de histórico temporário antigo do sessionStorage (Meta Imóvel)
       if (merged.aiChats.imovel.length === 0) {
@@ -4968,11 +5006,21 @@ const valBRL = parseFloat((r.valor * (r.destino === 'despesa' ? cambioDespesa : 
        sem configurar nada, o app continua funcionando 100% local como antes.
     ========================================================= */
     const FIREBASE_CFG_KEY = 'controleFinanceiroPessoal_firebaseConfig';
+    const CLIENT_SYNC_ID = 'cli_' + Math.random().toString(36).slice(2) + '_' + Date.now().toString(36);
     let fbApp = null, fbAuth = null, fbDb = null, fbUser = null;
     let cloudSyncTimer = null;
     let cloudSaveRequestId = 0;
     let stateVersion = 0;
     let applyingRemoteState = false; // evita loop: state remoto -> saveState -> manda de volta pra nuvem
+    let cloudRealtimeUnsub = null;
+    let lastSyncedRemoteTs = 0;
+
+    function stopCloudRealtimeSync() {
+      if (typeof cloudRealtimeUnsub === 'function') {
+        try { cloudRealtimeUnsub(); } catch (e) {}
+      }
+      cloudRealtimeUnsub = null;
+    }
 
     function loadFirebaseConfig() {
       if (EMBEDDED_FIREBASE_CONFIG) return EMBEDDED_FIREBASE_CONFIG;
@@ -5123,6 +5171,8 @@ const valBRL = parseFloat((r.valor * (r.destino === 'despesa' ? cambioDespesa : 
             }
             cloudSaveRequestId++;
             cloudLoadRequestId++;
+            stopCloudRealtimeSync();
+            lastSyncedRemoteTs = 0;
             if (cloudSyncTimer) { clearTimeout(cloudSyncTimer); cloudSyncTimer = null; }
             setSyncStatus('off', 'Nuvem pronta — faça login');
             localStorage.removeItem(STORAGE_KEY);
@@ -5166,6 +5216,8 @@ const valBRL = parseFloat((r.valor * (r.destino === 'despesa' ? cambioDespesa : 
       try {
         cloudSaveRequestId++;
         cloudLoadRequestId++;
+        stopCloudRealtimeSync();
+        lastSyncedRemoteTs = 0;
         if (cloudSyncTimer) { clearTimeout(cloudSyncTimer); cloudSyncTimer = null; }
         await fbAuth.signOut();
         localStorage.removeItem(STORAGE_KEY);
@@ -5299,6 +5351,100 @@ const valBRL = parseFloat((r.valor * (r.destino === 'despesa' ? cambioDespesa : 
       try { return xorEncryptDecrypt(atob(b64), uid); } catch (e) { return ''; }
     }
 
+    function applyRemoteDocumentSnapshot(remote, options = {}) {
+      const silent = !!options.silent;
+      const remoteStateCandidate = remote && remote.state ? remote.state : remote;
+      if (!remoteStateCandidate) return false;
+      const remoteTs = getPersistedUpdateTime(remote);
+      const localTs = getPersistedUpdateTime(state);
+
+      // Mescla conversas de IA pelo timestamp de cada chat para nunca perder mensagens novas
+      const chatMerged = mergeAiChatsFromBoth(remoteStateCandidate, state);
+      const merged = Object.assign(defaultState(), remoteStateCandidate || {});
+      merged.aiChats = chatMerged.aiChats;
+      merged.aiChatsUpdatedAt = chatMerged.aiChatsUpdatedAt;
+      migrateState(merged);
+
+      const persistedIso = remote.atualizadoEm || remoteStateCandidate._lastUpdatedAt || new Date().toISOString();
+      merged._lastUpdatedAt = persistedIso;
+      merged.atualizadoEm = persistedIso;
+
+      applyingRemoteState = true;
+      state = merged;
+
+      if (remote.geminiKeyCripto && fbUser) {
+        const decrypted = cryptoDecrypt(remote.geminiKeyCripto, fbUser.uid);
+        if (decrypted) {
+          localStorage.setItem(GEMINI_KEY_STORAGE, decrypted);
+          if (typeof refreshGeminiKeyStatus === 'function') refreshGeminiKeyStatus();
+        }
+      }
+
+      getAllCategories().forEach(ensureBudgetRow);
+      (state.assetNames || []).forEach(ensureAssetRow);
+      applyingRemoteState = false;
+
+      lastSyncedRemoteTs = Math.max(lastSyncedRemoteTs, remoteTs || Date.parse(persistedIso) || 0);
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (e) {}
+
+      if (anoInput) anoInput.value = state.meta.ano;
+      if (monthSelect) monthSelect.value = state.currentMonth;
+      renderAll();
+      if (typeof renderInsightsChatMessages === 'function') renderInsightsChatMessages();
+      if (typeof renderImovelChatMessages === 'function') renderImovelChatMessages();
+
+      if (!silent) {
+        const agora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        setSyncStatus('ok', 'Sincronizado às ' + agora);
+      }
+      return true;
+    }
+
+    function startCloudRealtimeSync(uid) {
+      stopCloudRealtimeSync();
+      if (!fbDb || !uid) return;
+      try {
+        cloudRealtimeUnsub = fbDb.collection('users').doc(uid).onSnapshot(doc => {
+          if (!fbUser || fbUser.uid !== uid) return;
+          if (!doc.exists) return;
+          if (doc.metadata && doc.metadata.hasPendingWrites) return;
+          const remote = doc.data();
+          if (!remote) return;
+          if (remote.clientId && remote.clientId === CLIENT_SYNC_ID) return;
+
+          const remoteTs = getPersistedUpdateTime(remote);
+          const remoteStateCandidate = remote.state || remote;
+          const remoteChatNewer = ['insights', 'imovel'].some(k => getAiChatLastTs(remoteStateCandidate, k) > getAiChatLastTs(state, k));
+
+          if (remoteTs > lastSyncedRemoteTs || remoteChatNewer) {
+            applyRemoteDocumentSnapshot(remote, { silent: false });
+          }
+        }, err => {
+          console.warn('Erro no listener realtime do Firestore:', err);
+        });
+      } catch (e) {
+        console.warn('Não foi possível iniciar listener realtime:', e);
+      }
+    }
+
+    document.addEventListener('visibilitychange', async () => {
+      if (document.visibilityState !== 'visible' || !fbUser || !fbDb) return;
+      try {
+        const doc = await fbDb.collection('users').doc(fbUser.uid).get();
+        if (!doc.exists) return;
+        const remote = doc.data();
+        if (!remote) return;
+        const remoteTs = getPersistedUpdateTime(remote);
+        const remoteStateCandidate = remote.state || remote;
+        const remoteChatNewer = ['insights', 'imovel'].some(k => getAiChatLastTs(remoteStateCandidate, k) > getAiChatLastTs(state, k));
+        if (remoteTs > lastSyncedRemoteTs || remoteChatNewer) {
+          applyRemoteDocumentSnapshot(remote, { silent: false });
+        }
+      } catch (e) { /* silencioso ao retomar aba */ }
+    });
+
     let cloudLoadRequestId = 0;
     let authStateInitialized = false;
     async function cloudLoadState(uid) {
@@ -5319,12 +5465,22 @@ const valBRL = parseFloat((r.valor * (r.destino === 'despesa' ? cambioDespesa : 
           const localTs = getPersistedUpdateTime(localData || localStateCandidate);
           const remoteTs = getPersistedUpdateTime(remote);
 
-          const preferRemote = !localStateCandidate || !localTs || (remoteTs > localTs);
-          const source = preferRemote ? remoteStateCandidate : localStateCandidate;
+          const preferRemote = !localStateCandidate || !localTs || (remoteTs >= localTs);
+          const primarySource = preferRemote ? remoteStateCandidate : localStateCandidate;
+          const secondarySource = preferRemote ? localStateCandidate : remoteStateCandidate;
 
           applyingRemoteState = true;
-          const merged = Object.assign(defaultState(), source || {});
+          const merged = Object.assign(defaultState(), primarySource || {});
+          const chatMerged = mergeAiChatsFromBoth(primarySource, secondarySource);
+          merged.aiChats = chatMerged.aiChats;
+          merged.aiChatsUpdatedAt = chatMerged.aiChatsUpdatedAt;
           migrateState(merged);
+
+          const persistedIso = preferRemote
+            ? (remote.atualizadoEm || remoteStateCandidate?._lastUpdatedAt || new Date().toISOString())
+            : (localStateCandidate?._lastUpdatedAt || localData?._lastUpdatedAt || new Date().toISOString());
+          merged._lastUpdatedAt = persistedIso;
+          merged.atualizadoEm = persistedIso;
           state = merged;
 
           if (remote.geminiKeyCripto && fbUser) {
@@ -5338,12 +5494,16 @@ const valBRL = parseFloat((r.valor * (r.destino === 'despesa' ? cambioDespesa : 
           getAllCategories().forEach(ensureBudgetRow);
           (state.assetNames || []).forEach(ensureAssetRow);
           applyingRemoteState = false;
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.assign({}, state, { _lastUpdatedAt: new Date().toISOString() })));
+          lastSyncedRemoteTs = Math.max(remoteTs || 0, Date.parse(persistedIso) || 0);
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
           anoInput.value = state.meta.ano;
           monthSelect.value = state.currentMonth;
           renderAll();
+          if (typeof renderInsightsChatMessages === 'function') renderInsightsChatMessages();
+          if (typeof renderImovelChatMessages === 'function') renderImovelChatMessages();
 
-          if (!preferRemote && remoteTs > 0 && localTs > remoteTs) {
+          const localChatWasNewer = ['insights', 'imovel'].some(k => getAiChatLastTs(localStateCandidate, k) > getAiChatLastTs(remoteStateCandidate, k));
+          if ((!preferRemote && remoteTs > 0 && localTs > remoteTs) || localChatWasNewer) {
             setSyncStatus('ok', 'Sincronizado — dados locais mais recentes');
             toast('Dados locais mais recentes reenvio para a nuvem.');
             cloudSaveState(true);
@@ -5351,9 +5511,11 @@ const valBRL = parseFloat((r.valor * (r.destino === 'despesa' ? cambioDespesa : 
             setSyncStatus('ok', 'Sincronizado — dados da nuvem carregados');
             toast('Dados da nuvem carregados.');
           }
+          startCloudRealtimeSync(uid);
         } else {
           // primeira vez desse usuário: manda o que já existe localmente pra nuvem
           await cloudSaveState(true);
+          startCloudRealtimeSync(uid);
         }
       } catch (e) {
         console.error(e);
@@ -5380,10 +5542,12 @@ const valBRL = parseFloat((r.valor * (r.destino === 'despesa' ? cambioDespesa : 
           await fbDb.collection('users').doc(fbUser.uid).set({
             state: snapshot,
             geminiKeyCripto,
-            atualizadoEm: now
+            atualizadoEm: now,
+            clientId: CLIENT_SYNC_ID
           });
           if (version !== stateVersion) return;
           if (mySaveRequestId !== cloudSaveRequestId) return;
+          lastSyncedRemoteTs = Math.max(lastSyncedRemoteTs, Date.parse(now) || 0);
           try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
           } catch(e) {}
@@ -5987,6 +6151,9 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
       }
       if (!Array.isArray(state.aiChats.insights)) state.aiChats.insights = [];
       if (!Array.isArray(state.aiChats.imovel)) state.aiChats.imovel = [];
+      if (!state.aiChatsUpdatedAt || typeof state.aiChatsUpdatedAt !== 'object') {
+        state.aiChatsUpdatedAt = { insights: 0, imovel: 0 };
+      }
       return state.aiChats;
     }
 
@@ -5999,6 +6166,7 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
       const chats = ensureAiChatsState();
       const next = sanitizeChatHistory([...(chats[chatKey] || []), entry]);
       chats[chatKey] = next;
+      state.aiChatsUpdatedAt[chatKey] = Math.max(Date.now(), Number(entry?.ts) || 0);
       saveState();
       return next;
     }
@@ -6006,6 +6174,7 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
     function clearAiChatHistory(chatKey) {
       const chats = ensureAiChatsState();
       chats[chatKey] = [];
+      state.aiChatsUpdatedAt[chatKey] = Date.now();
       if (chatKey === 'imovel') {
         try { sessionStorage.removeItem('cf_imovelChatHistory'); } catch (e) {}
       }
