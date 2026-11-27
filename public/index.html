@@ -432,9 +432,17 @@ td input,td select{min-width:110px}
         </div>
 
         <div class="panel" style="margin-top:22px;">
-          <h3>Pergunte algo sobre seus dados</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h3 style="margin:0;">Pergunte algo sobre seus dados</h3>
+              <span class="tag" id="insightsChatBadge" style="background:var(--sand-soft);color:var(--gold-dim);font-weight:600;font-size:.7rem;">☁️ Conversa salva</span>
+            </div>
+            <button class="btn secondary small" id="btnLimparChatInsights" title="Iniciar uma nova conversa" style="padding:5px 10px;font-size:.75rem;border-radius:8px;">
+              🗑️ Limpar Conversa
+            </button>
+          </div>
           <div id="chatMessages"
-            style="max-height:280px;overflow-y:auto;margin-bottom:12px;display:flex;flex-direction:column;gap:8px;">
+            style="max-height:320px;min-height:110px;overflow-y:auto;margin-bottom:12px;display:flex;flex-direction:column;gap:8px;padding:12px;background:var(--surface2);border-radius:10px;border:1px solid var(--border);scroll-behavior:smooth;">
           </div>
           <div class="import-actions" style="margin:0;">
             <input type="text" id="chatInput" placeholder="Ex: quanto gastei com mercado esse mês?"
@@ -818,9 +826,10 @@ td input,td select{min-width:110px}
                 🏡
               </div>
               <div>
-                <div style="display:flex;align-items:center;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <h3 style="margin:0;font-size:1.1rem;color:var(--ink);font-weight:700;">Consultor Imobiliário com IA</h3>
                   <span class="tag" style="background:var(--sand-soft);color:var(--gold-dim);font-weight:600;font-size:.7rem;">✨ Gemini IA</span>
+                  <span class="tag" id="imovelChatBadge" style="background:var(--surface2);color:var(--ink-dim);font-weight:600;font-size:.7rem;">☁️ Conversa salva</span>
                 </div>
                 <div class="small-muted" style="font-size:.8rem;margin-top:2px;">
                   Tire dúvidas em tempo real, compare amortização (SAC vs Price), simule cenários e suba propostas bancárias para análise.
@@ -1215,8 +1224,37 @@ td input,td select{min-width:110px}
           financiarCustos: false
         },
         carneLeaoDedutiveis: ['Alimentação', 'Aluguel de Sala', 'Transporte', 'Insumos/Materiais', 'Pessoal', 'Outros (Desp. Prof.)'],
-        carneLeaoDedutivelHab: ['Aluguel', 'Luz', 'Água', 'Telefone', 'IPTU', 'Gás', 'Net', 'Condomínio']
+        carneLeaoDedutivelHab: ['Aluguel', 'Luz', 'Água', 'Telefone', 'IPTU', 'Gás', 'Net', 'Condomínio'],
+        aiChats: {
+          insights: [],
+          imovel: []
+        }
       };
+    }
+
+    const AI_CHAT_MAX_MESSAGES = 40;
+    const AI_CHAT_MAX_MSG_CHARS = 6000;
+    const AI_CHAT_CONTEXT_WINDOW = 10;
+
+    function sanitizeChatHistory(list) {
+      if (!Array.isArray(list)) return [];
+      const cleaned = [];
+      for (const item of list) {
+        if (!item || (item.autor !== 'user' && item.autor !== 'ai')) continue;
+        const texto = typeof item.texto === 'string' ? item.texto.trim().slice(0, AI_CHAT_MAX_MSG_CHARS) : '';
+        if (!texto) continue;
+        const entry = { autor: item.autor, texto };
+        if (typeof item.ts === 'number' && Number.isFinite(item.ts)) entry.ts = item.ts;
+        if (item.anexo && typeof item.anexo === 'object' && item.anexo.name) {
+          entry.anexo = {
+            name: String(item.anexo.name).slice(0, 180),
+            size: Number(item.anexo.size) || 0,
+            type: String(item.anexo.type || '').slice(0, 80)
+          };
+        }
+        cleaned.push(entry);
+      }
+      return cleaned.slice(-AI_CHAT_MAX_MESSAGES);
     }
 
     let state = loadState();
@@ -1289,6 +1327,20 @@ td input,td select{min-width:110px}
       }
 
       merged.carneLeaoDedutivelHab = merged.carneLeaoDedutivelHab || [];
+      merged.aiChats = {
+        insights: sanitizeChatHistory(merged.aiChats?.insights),
+        imovel: sanitizeChatHistory(merged.aiChats?.imovel)
+      };
+      // Migração única de histórico temporário antigo do sessionStorage (Meta Imóvel)
+      if (merged.aiChats.imovel.length === 0) {
+        try {
+          const legacyImovel = JSON.parse(sessionStorage.getItem('cf_imovelChatHistory') || '[]');
+          if (Array.isArray(legacyImovel) && legacyImovel.length > 0) {
+            merged.aiChats.imovel = sanitizeChatHistory(legacyImovel);
+            sessionStorage.removeItem('cf_imovelChatHistory');
+          }
+        } catch (e) {}
+      }
       merged.metaImovel = Object.assign({
         valor: 1000000, taxaAnual: 10, prazoMeses: 360, aluguelAtual: 0, rendaComprovada: 10000,
         fontesManuais: [], bensSelecionados: [], ativosSelecionados: [],
@@ -1693,6 +1745,7 @@ function loadState() {
       const tab = activeBtn ? activeBtn.dataset.tab : 'dashboard';
 
       if (tab === 'dashboard') renderDashboard();
+      else if (tab === 'insights') { if (typeof renderInsightsChatMessages === 'function') renderInsightsChatMessages(); }
       else if (tab === 'orcamento') renderOrcamento();
       else if (tab === 'despesas') renderDespesas();
       else if (tab === 'recebimentos') renderRecebimentos();
@@ -5073,6 +5126,7 @@ const valBRL = parseFloat((r.valor * (r.destino === 'despesa' ? cambioDespesa : 
             if (cloudSyncTimer) { clearTimeout(cloudSyncTimer); cloudSyncTimer = null; }
             setSyncStatus('off', 'Nuvem pronta — faça login');
             localStorage.removeItem(STORAGE_KEY);
+            try { sessionStorage.removeItem('cf_imovelChatHistory'); } catch (e) {}
             state = defaultState();
             getAllCategories().forEach(ensureBudgetRow);
             (state.assetNames || []).forEach(ensureAssetRow);
@@ -5115,6 +5169,7 @@ const valBRL = parseFloat((r.valor * (r.destino === 'despesa' ? cambioDespesa : 
         if (cloudSyncTimer) { clearTimeout(cloudSyncTimer); cloudSyncTimer = null; }
         await fbAuth.signOut();
         localStorage.removeItem(STORAGE_KEY);
+        try { sessionStorage.removeItem('cf_imovelChatHistory'); } catch (e) {}
         state = defaultState();
         getAllCategories().forEach(ensureBudgetRow);
         (state.assetNames || []).forEach(ensureAssetRow);
@@ -5752,18 +5807,34 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
       }
     }
 
-    async function chamarGemini(promptOrParts) {
+    async function chamarGemini(promptOrParts, options = {}) {
       const key = getGeminiKey();
       if (!key) throw new Error('Nenhuma chave do Gemini salva. Cole sua chave na aba "Insights" e clique em "Salvar chave".');
 
-      let parts;
-      if (Array.isArray(promptOrParts)) {
-        parts = promptOrParts;
-      } else if (promptOrParts && typeof promptOrParts === 'object' && promptOrParts.parts) {
-        parts = promptOrParts.parts;
+      let contents;
+      if (options && Array.isArray(options.contents) && options.contents.length > 0) {
+        contents = options.contents;
       } else {
-        parts = [{ text: String(promptOrParts) }];
+        let parts;
+        if (Array.isArray(promptOrParts)) {
+          parts = promptOrParts;
+        } else if (promptOrParts && typeof promptOrParts === 'object' && promptOrParts.parts) {
+          parts = promptOrParts.parts;
+        } else {
+          parts = [{ text: String(promptOrParts) }];
+        }
+        contents = [{ role: 'user', parts }];
       }
+
+      const payload = { contents };
+      if (options && typeof options.systemInstruction === 'string' && options.systemInstruction.trim()) {
+        payload.systemInstruction = { parts: [{ text: options.systemInstruction.trim() }] };
+      }
+
+      const hasInlineData = contents.some(c => Array.isArray(c.parts) && c.parts.some(p => p.inlineData));
+      const stripInlineDataContents = () => contents
+        .map(c => ({ role: c.role, parts: (c.parts || []).filter(p => p.text) }))
+        .filter(c => c.parts.length > 0);
 
       const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       let lastError = null;
@@ -5775,21 +5846,23 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
             const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ contents: [{ parts }] })
+              body: JSON.stringify(payload)
             });
 
             if (!resp.ok) {
               const errBody = await resp.text().catch(() => '');
 
               // Se 400 com inlineData (arquivo não suportado ou corrompido), tenta fallback enviando só texto
-              if (resp.status === 400 && parts.some(p => p.inlineData)) {
-                const textOnlyParts = parts.filter(p => p.text);
-                if (textOnlyParts.length > 0) {
+              if (resp.status === 400 && hasInlineData) {
+                const textOnlyContents = stripInlineDataContents();
+                if (textOnlyContents.length > 0) {
                   console.warn(`Tentando fallback sem inlineData no modelo ${model}...`);
+                  const fallbackPayload = { contents: textOnlyContents };
+                  if (payload.systemInstruction) fallbackPayload.systemInstruction = payload.systemInstruction;
                   const fallbackResp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ contents: [{ parts: textOnlyParts }] })
+                    body: JSON.stringify(fallbackPayload)
                   });
                   if (fallbackResp.ok) {
                     const fallbackData = await fallbackResp.json();
@@ -5905,35 +5978,218 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
       }
     });
 
-    function appendChatMessage(autor, texto) {
-      const box = document.getElementById('chatMessages');
+    /* =========================================================
+       PERSISTÊNCIA E MEMÓRIA DOS CHATS IA (Local + Firebase)
+    ========================================================= */
+    function ensureAiChatsState() {
+      if (!state.aiChats || typeof state.aiChats !== 'object') {
+        state.aiChats = { insights: [], imovel: [] };
+      }
+      if (!Array.isArray(state.aiChats.insights)) state.aiChats.insights = [];
+      if (!Array.isArray(state.aiChats.imovel)) state.aiChats.imovel = [];
+      return state.aiChats;
+    }
+
+    function getAiChatHistory(chatKey) {
+      const chats = ensureAiChatsState();
+      return Array.isArray(chats[chatKey]) ? chats[chatKey] : [];
+    }
+
+    function appendAiChatHistory(chatKey, entry) {
+      const chats = ensureAiChatsState();
+      const next = sanitizeChatHistory([...(chats[chatKey] || []), entry]);
+      chats[chatKey] = next;
+      saveState();
+      return next;
+    }
+
+    function clearAiChatHistory(chatKey) {
+      const chats = ensureAiChatsState();
+      chats[chatKey] = [];
+      if (chatKey === 'imovel') {
+        try { sessionStorage.removeItem('cf_imovelChatHistory'); } catch (e) {}
+      }
+      saveState();
+    }
+
+    function formatChatTimestamp(ts) {
+      if (!ts || !Number.isFinite(ts)) return '';
+      try {
+        const d = new Date(ts);
+        const hoje = new Date();
+        const mesmoDia = d.getFullYear() === hoje.getFullYear() && d.getMonth() === hoje.getMonth() && d.getDate() === hoje.getDate();
+        const hora = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        if (mesmoDia) return hora;
+        const dia = d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+        return `${dia} ${hora}`;
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function updateChatBadge(badgeId, count) {
+      const el = document.getElementById(badgeId);
+      if (!el) return;
+      const synced = !!(fbUser && fbDb);
+      const prefix = synced ? '☁️' : '💾';
+      if (count > 0) {
+        el.textContent = `${prefix} ${count} msg${count === 1 ? '' : 's'} salva${count === 1 ? '' : 's'}`;
+        el.title = synced
+          ? `Conversa contínua sincronizada no Firebase (mantém até ${AI_CHAT_MAX_MESSAGES} mensagens leves)`
+          : `Conversa contínua salva localmente (faça login para sincronizar na nuvem)`;
+      } else {
+        el.textContent = synced ? '☁️ Conversa salva' : '💾 Conversa salva';
+        el.title = synced
+          ? 'Sua conversa fica salva e sincronizada no Firebase para continuar outro dia'
+          : 'Sua conversa fica salva neste navegador (faça login para sincronizar na nuvem)';
+      }
+    }
+
+    function buildGeminiMultiTurnContents(priorHistory, currentUserParts) {
+      const windowSlice = (Array.isArray(priorHistory) ? priorHistory : []).slice(-AI_CHAT_CONTEXT_WINDOW);
+      const turns = [];
+      for (const item of windowSlice) {
+        if (!item || (item.autor !== 'user' && item.autor !== 'ai')) continue;
+        const role = item.autor === 'user' ? 'user' : 'model';
+        let text = typeof item.texto === 'string' ? item.texto.trim() : '';
+        if (!text) continue;
+        if (item.autor === 'user' && item.anexo && item.anexo.name) {
+          text = `[Anexo enviado anteriormente: ${item.anexo.name}]\n${text}`;
+        }
+        if (text.length > 2500) text = text.slice(0, 2500) + '…';
+
+        if (turns.length === 0 && role !== 'user') continue; // API exige começar com 'user'
+        const prev = turns[turns.length - 1];
+        if (prev && prev.role === role) {
+          prev.parts[0].text += '\n\n' + text;
+        } else {
+          turns.push({ role, parts: [{ text }] });
+        }
+      }
+
+      const normalizedParts = Array.isArray(currentUserParts) && currentUserParts.length > 0
+        ? currentUserParts
+        : [{ text: '' }];
+
+      const last = turns[turns.length - 1];
+      if (last && last.role === 'user') {
+        last.parts = last.parts.concat(normalizedParts);
+      } else {
+        turns.push({ role: 'user', parts: normalizedParts });
+      }
+      return turns;
+    }
+
+    let insightsChatSending = false;
+
+    function createInsightsChatBubble(autor, texto, ts = null) {
       const el = document.createElement('div');
-      el.style.cssText = autor === 'user'
-        ? 'align-self:flex-end;background:var(--gold);color:#1a1508;padding:8px 12px;border-radius:10px 10px 2px 10px;max-width:80%;font-size:.85rem;'
-        : 'align-self:flex-start;background:var(--surface3);color:var(--ink);padding:8px 12px;border-radius:10px 10px 10px 2px;max-width:80%;font-size:.85rem;';
-      el.innerHTML = mdBasicoParaHtml(texto);
+      const isUser = autor === 'user';
+      el.style.cssText = isUser
+        ? 'align-self:flex-end;background:var(--gold);color:#1a1508;padding:9px 13px;border-radius:12px 12px 2px 12px;max-width:82%;font-size:.86rem;line-height:1.45;word-break:break-word;box-shadow:0 2px 6px rgba(0,0,0,0.06);'
+        : 'align-self:flex-start;background:var(--surface);color:var(--ink);border:1px solid var(--border);padding:10px 14px;border-radius:12px 12px 12px 2px;max-width:86%;font-size:.86rem;line-height:1.5;word-break:break-word;box-shadow:0 2px 6px rgba(0,0,0,0.03);';
+      const timeTxt = formatChatTimestamp(ts);
+      const timeHtml = timeTxt
+        ? `<div style="font-size:.68rem;opacity:.65;margin-top:4px;text-align:${isUser ? 'right' : 'left'};">${escapeHtml(timeTxt)}</div>`
+        : '';
+      el.innerHTML = `<div>${isUser ? escapeHtml(texto).replace(/\n/g, '<br>') : mdBasicoParaHtml(texto)}</div>${timeHtml}`;
+      return el;
+    }
+
+    function renderInsightsChatMessages() {
+      if (insightsChatSending) return;
+      const box = document.getElementById('chatMessages');
+      if (!box) return;
+      const history = getAiChatHistory('insights');
+      updateChatBadge('insightsChatBadge', history.length);
+      box.innerHTML = '';
+
+      if (history.length === 0) {
+        const welcome = document.createElement('div');
+        welcome.style.cssText = 'align-self:flex-start;background:var(--surface);color:var(--ink-dim);border:1px dashed var(--border);padding:10px 14px;border-radius:10px;font-size:.83rem;line-height:1.5;max-width:92%;';
+        welcome.innerHTML = '💬 Faça uma pergunta sobre suas despesas, receitas, investimentos ou metas. Sua conversa fica salva automaticamente para você continuar outro dia.';
+        box.appendChild(welcome);
+        return;
+      }
+
+      history.forEach(item => {
+        box.appendChild(createInsightsChatBubble(item.autor, item.texto, item.ts));
+      });
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function appendChatMessage(autor, texto, ts = null) {
+      const box = document.getElementById('chatMessages');
+      if (!box) return null;
+      // Remove estado vazio se for a primeira mensagem real
+      if (box.children.length === 1 && getAiChatHistory('insights').length === 0 && autor === 'user') {
+        box.innerHTML = '';
+      }
+      const el = createInsightsChatBubble(autor, texto, ts);
       box.appendChild(el);
       box.scrollTop = box.scrollHeight;
       return el;
     }
+
     async function enviarMensagemChat() {
+      if (insightsChatSending) return;
       const input = document.getElementById('chatInput');
+      const btn = document.getElementById('btnEnviarChat');
       const msg = input.value.trim();
       if (!msg) return;
-      appendChatMessage('user', msg);
+
+      if (!getGeminiKey()) {
+        toast('Configure a chave do Gemini acima antes de usar o chat.', true);
+        return;
+      }
+
+      const priorHistory = getAiChatHistory('insights').slice();
+      const userTs = Date.now();
+      appendChatMessage('user', msg, userTs);
+      appendAiChatHistory('insights', { autor: 'user', texto: msg, ts: userTs });
+      updateChatBadge('insightsChatBadge', getAiChatHistory('insights').length);
       input.value = '';
+
+      insightsChatSending = true;
+      if (btn) { btn.disabled = true; btn.textContent = 'Enviando...'; }
       const pensando = appendChatMessage('ai', 'Pensando...');
+
       const contexto = buildContextoFinanceiro();
-      const prompt = `Você é um assessor financeiro pessoal respondendo em português do Brasil, de forma curta e direta (no máximo 3-4 frases). Dados financeiros reais do usuário:\n\n${contexto}\n\nPergunta do usuário: ${msg}`;
+      const systemInstruction = `Você é um assessor financeiro pessoal respondendo em português do Brasil, de forma curta, prática e direta (no máximo 3-5 frases, a menos que o usuário peça uma análise detalhada). Considere o histórico da conversa anterior para manter continuidade, usando sempre os dados financeiros atualizados abaixo:\n\n${contexto}`;
+      const contents = buildGeminiMultiTurnContents(priorHistory, [{ text: msg }]);
+
       try {
-        const resposta = await chamarGemini(prompt);
-        pensando.innerHTML = mdBasicoParaHtml(resposta.trim());
+        const resposta = (await chamarGemini(null, { systemInstruction, contents })).trim();
+        const aiTs = Date.now();
+        appendAiChatHistory('insights', { autor: 'ai', texto: resposta, ts: aiTs });
+        updateChatBadge('insightsChatBadge', getAiChatHistory('insights').length);
+        const timeTxt = formatChatTimestamp(aiTs);
+        if (pensando) {
+          pensando.innerHTML = `<div>${mdBasicoParaHtml(resposta)}</div>${timeTxt ? `<div style="font-size:.68rem;opacity:.65;margin-top:4px;text-align:left;">${escapeHtml(timeTxt)}</div>` : ''}`;
+        }
       } catch (e) {
-        pensando.innerHTML = `<span class="neg">${escapeHtml(e.message)}</span>`;
+        if (pensando) pensando.innerHTML = `<span class="neg">${escapeHtml(e.message)}</span>`;
+      } finally {
+        insightsChatSending = false;
+        if (btn) { btn.disabled = false; btn.textContent = 'Enviar'; }
+        const box = document.getElementById('chatMessages');
+        if (box) box.scrollTop = box.scrollHeight;
       }
     }
     document.getElementById('btnEnviarChat').addEventListener('click', enviarMensagemChat);
     document.getElementById('chatInput').addEventListener('keydown', e => { if (e.key === 'Enter') enviarMensagemChat(); });
+    document.getElementById('btnLimparChatInsights')?.addEventListener('click', () => {
+      if (insightsChatSending) return;
+      if (getAiChatHistory('insights').length === 0) {
+        toast('A conversa já está vazia.');
+        return;
+      }
+      if (confirm('Deseja limpar todo o histórico desta conversa de Insights IA?')) {
+        clearAiChatHistory('insights');
+        renderInsightsChatMessages();
+        toast('Histórico do chat de Insights reiniciado.');
+      }
+    });
 
     /* =========================================================
        CONSULTOR IA - META IMÓVEL COM ANEXO DE ARQUIVO
@@ -6121,24 +6377,18 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
       if (previewBox) previewBox.style.display = 'none';
     }
 
-    function getImovelChatHistory() {
-      try {
-        return JSON.parse(sessionStorage.getItem('cf_imovelChatHistory') || '[]');
-      } catch(e) {
-        return [];
-      }
-    }
+    let imovelChatSending = false;
 
-    function saveImovelChatHistory(history) {
-      try {
-        sessionStorage.setItem('cf_imovelChatHistory', JSON.stringify(history));
-      } catch(e) {}
+    function getImovelChatHistory() {
+      return getAiChatHistory('imovel');
     }
 
     function renderImovelChatMessages() {
+      if (imovelChatSending) return;
       const box = document.getElementById('imovelChatMessages');
       if (!box) return;
       const history = getImovelChatHistory();
+      updateChatBadge('imovelChatBadge', history.length);
       box.innerHTML = '';
 
       if (history.length === 0) {
@@ -6149,7 +6399,7 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
             <span>🏡</span> Olá! Sou seu Consultor Imobiliário com IA.
           </div>
           <div>
-            Já conheço os números da sua simulação acima (valor do imóvel, entrada planejada, custos de ITBI/cartório e renda) e seu patrimônio.
+            Já conheço os números da sua simulação acima (valor do imóvel, entrada planejada, custos de ITBI/cartório e renda) e seu patrimônio. Nossa conversa fica salva automaticamente para você continuar outro dia.
           </div>
           <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);font-size:.82rem;color:var(--ink-dim);">
             💡 <b>Exemplos do que você pode me perguntar:</b>
@@ -6166,44 +6416,55 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
       }
 
       history.forEach(item => {
-        appendImovelChatMessage(item.autor, item.texto, item.anexo, false);
+        appendImovelChatMessage(item.autor, item.texto, item.anexo, false, item.ts);
       });
       box.scrollTop = box.scrollHeight;
     }
 
-    function appendImovelChatMessage(autor, texto, anexo = null, salvarNoHistorico = true) {
+    function appendImovelChatMessage(autor, texto, anexo = null, salvarNoHistorico = true, ts = null) {
       const box = document.getElementById('imovelChatMessages');
       if (!box) return null;
+      if (salvarNoHistorico && autor === 'user' && getImovelChatHistory().length === 0) {
+        box.innerHTML = '';
+      }
       const el = document.createElement('div');
+      const msgTs = ts || (salvarNoHistorico && autor !== 'ai_pensando' ? Date.now() : null);
+      const timeTxt = formatChatTimestamp(msgTs);
 
       if (autor === 'user') {
         el.style.cssText = 'align-self:flex-end;background:var(--gold);color:#ffffff;padding:10px 14px;border-radius:14px 14px 2px 14px;max-width:82%;font-size:.88rem;box-shadow:0 2px 6px rgba(0,0,0,0.08);line-height:1.45;word-break:break-word;';
-        let html = `<div>${escapeHtml(texto)}</div>`;
+        let html = `<div>${escapeHtml(texto).replace(/\n/g, '<br>')}</div>`;
         if (anexo) {
           let icon = '📄';
           if (anexo.type && anexo.type.startsWith('image/')) icon = '🖼️';
           else if (anexo.name && anexo.name.match(/\.(xlsx?|csv|tsv)$/i)) icon = '📊';
           html += `<div style="margin-top:6px;padding:4px 8px;background:rgba(0,0,0,0.18);border-radius:6px;font-size:.75rem;display:inline-flex;align-items:center;gap:6px;border:1px solid rgba(255,255,255,0.2);"><span>${icon}</span><span style="font-weight:600;">${escapeHtml(anexo.name)}</span> <span style="opacity:0.85;">(${((anexo.size || 0) / 1024).toFixed(1)} KB)</span></div>`;
         }
+        if (timeTxt) {
+          html += `<div style="font-size:.68rem;opacity:.8;margin-top:5px;text-align:right;">${escapeHtml(timeTxt)}</div>`;
+        }
         el.innerHTML = html;
       } else {
         el.style.cssText = 'align-self:flex-start;background:var(--surface);color:var(--ink);border:1px solid var(--border);padding:12px 16px;border-radius:14px 14px 14px 2px;max-width:88%;font-size:.88rem;box-shadow:0 2px 8px rgba(0,0,0,0.03);line-height:1.55;word-break:break-word;';
-        el.innerHTML = mdBasicoParaHtml(texto);
+        const timeHtml = timeTxt
+          ? `<div style="font-size:.68rem;opacity:.6;margin-top:6px;text-align:left;">${escapeHtml(timeTxt)}</div>`
+          : '';
+        el.innerHTML = `<div>${autor === 'ai_pensando' ? texto : mdBasicoParaHtml(texto)}</div>${timeHtml}`;
       }
 
       box.appendChild(el);
       box.scrollTop = box.scrollHeight;
 
       if (salvarNoHistorico && autor !== 'ai_pensando') {
-        const history = getImovelChatHistory();
-        history.push({ autor, texto, anexo });
-        saveImovelChatHistory(history);
+        const nextHistory = appendAiChatHistory('imovel', { autor, texto, anexo, ts: msgTs });
+        updateChatBadge('imovelChatBadge', nextHistory.length);
       }
 
       return el;
     }
 
     async function enviarMensagemImovelChat() {
+      if (imovelChatSending) return;
       const input = document.getElementById('imovelChatInput');
       const btn = document.getElementById('btnEnviarImovelChat');
       const msg = input.value.trim();
@@ -6215,16 +6476,17 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
       }
 
       if (!getGeminiKey()) {
-        appendImovelChatMessage('ai', '⚠️ **Chave do Gemini não configurada**: Para usar o consultor com IA, acesse a aba **Insights**, cole sua chave de API do Google Gemini e clique em "Salvar chave".');
+        appendImovelChatMessage('ai', '⚠️ **Chave do Gemini não configurada**: Para usar o consultor com IA, acesse a aba **Insights**, cole sua chave de API do Google Gemini e clique em "Salvar chave".', null, false);
         toast('Configure a chave do Gemini na aba Insights.', true);
         return;
       }
 
       const userText = msg || 'Analise a simulação ou proposta anexada e compare detalhadamente com a minha meta atual de financiamento.';
       const anexoInfo = file ? { name: file.name, size: file.size, type: file.type } : null;
+      const priorHistory = getImovelChatHistory().slice();
 
-      // Adiciona mensagem do usuário
-      appendImovelChatMessage('user', userText, anexoInfo);
+      // Adiciona mensagem do usuário e salva (apenas texto + metadados leves do anexo)
+      appendImovelChatMessage('user', userText, anexoInfo, true, Date.now());
       input.value = '';
       input.style.height = 'auto';
 
@@ -6233,17 +6495,20 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, onde as chaves são os 'id' das t
       clearImovelAttachment();
 
       // Indicador de pensamento
+      imovelChatSending = true;
       if (btn) { btn.disabled = true; btn.innerHTML = '<span>Analisando...</span>'; }
       const pensando = appendImovelChatMessage('ai_pensando', '🤖 <span style="opacity:.85;">Analisando dados da simulação imobiliária' + (fileToProcess ? ' e processando arquivo anexado...' : '...') + '</span>', null, false);
 
       try {
         const contexto = buildContextoImovel();
-        let prompt = `Você é um assessor financeiro pessoal e consultor imobiliário sênior no Brasil. Você tem especialização prática em financiamento habitacional (SFH, SFI, Minha Casa Minha Vida), sistemas de amortização (SAC vs Tabela Price), custos de aquisição (ITBI, Registro de Imóveis, certidões), composição de renda, taxas nominais vs CET (Custo Efetivo Total), seguros obrigatórios (MIP e DFI), e amortização extraordinária antecipada.
+        const systemInstruction = `Você é um assessor financeiro pessoal e consultor imobiliário sênior no Brasil. Você tem especialização prática em financiamento habitacional (SFH, SFI, Minha Casa Minha Vida), sistemas de amortização (SAC vs Tabela Price), custos de aquisição (ITBI, Registro de Imóveis, certidões), composição de renda, taxas nominais vs CET (Custo Efetivo Total), seguros obrigatórios (MIP e DFI), e amortização extraordinária antecipada.
 
-Aqui estão os parâmetros reais e cálculos da meta de imóvel do usuário e de sua situação financeira:
+Considere o histórico da conversa anterior para dar continuidade ao atendimento, usando sempre os parâmetros atualizados abaixo da meta de imóvel e situação financeira do usuário:
 ${contexto}
-`;
 
+Responda em português do Brasil de forma estruturada, didática, direta e embasada nos números reais. Use formatação markdown (destaque números em negrito, subtítulos com ### e listas de tópicos com marcadores).`;
+
+        let userPrompt = '';
         const parts = [];
         let fileTextContent = '';
 
@@ -6300,8 +6565,7 @@ ${contexto}
             }
           }
 
-          prompt += `
-=== DOCUMENTO/SIMULAÇÃO ANEXADA PELO USUÁRIO ===
+          userPrompt += `=== DOCUMENTO/SIMULAÇÃO ANEXADA PELO USUÁRIO ===
 Nome do arquivo: ${fileToProcess.name} (${(fileToProcess.size / 1024).toFixed(1)} KB)
 ${fileTextContent ? `\n--- TEXTO EXTRAÍDO DO ARQUIVO ANEXADO ---\n${fileTextContent.slice(0, 45000)}\n--- FIM DO TEXTO EXTRAÍDO ---\n` : '(O documento foi anexado de forma visual/multimodal)'}
 
@@ -6309,30 +6573,30 @@ Diretrizes para análise do arquivo:
 1. Examine minuciosamente todas as informações do documento (banco, valor do imóvel, valor financiado, prazo, taxa de juros nominal e efetiva, CET, 1ª e última parcela, amortização SAC ou Price, seguros MIP/DFI e tarifas).
 2. Compare detalhadamente o documento anexado com a meta planejada pelo usuário (valor do imóvel, entrada selecionada, taxa anual, prazo e renda informada).
 3. Aponte claramente vantagens, desvantagens, custos ocultos e recomendações práticas de negociação.
+
 `;
         }
 
-        prompt += `
-=== PERGUNTA DO USUÁRIO ===
-${userText}
+        userPrompt += userText;
+        parts.unshift({ text: userPrompt });
 
-Responda em português do Brasil de forma estruturada, didática, direta e embasada nos números reais. Use formatação markdown (destaque números em negrito, subtítulos com ### e listas de tópicos com marcadores).
-`;
+        const contents = buildGeminiMultiTurnContents(priorHistory, parts);
+        const resposta = (await chamarGemini(null, { systemInstruction, contents })).trim();
+        const aiTs = Date.now();
+        const timeTxt = formatChatTimestamp(aiTs);
+        if (pensando) {
+          pensando.innerHTML = `<div>${mdBasicoParaHtml(resposta)}</div>${timeTxt ? `<div style="font-size:.68rem;opacity:.6;margin-top:6px;text-align:left;">${escapeHtml(timeTxt)}</div>` : ''}`;
+        }
 
-        parts.unshift({ text: prompt });
-
-        const resposta = await chamarGemini(parts);
-        pensando.innerHTML = mdBasicoParaHtml(resposta.trim());
-
-        // Salva resposta da IA no histórico
-        const history = getImovelChatHistory();
-        history.push({ autor: 'ai', texto: resposta.trim() });
-        saveImovelChatHistory(history);
+        // Salva resposta da IA no histórico persistente (Local + Firebase)
+        const nextHistory = appendAiChatHistory('imovel', { autor: 'ai', texto: resposta, ts: aiTs });
+        updateChatBadge('imovelChatBadge', nextHistory.length);
       } catch (e) {
         console.error(e);
-        pensando.innerHTML = `<span class="neg">Erro ao consultar IA: ${escapeHtml(e.message)}</span>`;
+        if (pensando) pensando.innerHTML = `<span class="neg">Erro ao consultar IA: ${escapeHtml(e.message)}</span>`;
         toast('Erro IA: ' + e.message, true);
       } finally {
+        imovelChatSending = false;
         if (btn) {
           btn.disabled = false;
           btn.innerHTML = '<span>Enviar</span> <span style="font-size:.9rem;">➔</span>';
@@ -6373,8 +6637,13 @@ Responda em português do Brasil de forma estruturada, didática, direta e embas
     document.getElementById('btnRemoverArquivoImovel')?.addEventListener('click', clearImovelAttachment);
 
     document.getElementById('btnLimparChatImovel')?.addEventListener('click', () => {
+      if (imovelChatSending) return;
+      if (getImovelChatHistory().length === 0) {
+        toast('A conversa já está vazia.');
+        return;
+      }
       if (confirm('Deseja limpar todo o histórico desta conversa com o Consultor Imobiliário?')) {
-        try { sessionStorage.removeItem('cf_imovelChatHistory'); } catch(e) {}
+        clearAiChatHistory('imovel');
         clearImovelAttachment();
         renderImovelChatMessages();
         toast('Histórico do consultor imobiliário reiniciado.');
